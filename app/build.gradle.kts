@@ -25,7 +25,7 @@ android {
         buildConfigField(
             "String",
             "UPDATE_MANIFEST_URL",
-            "\"https://api.github.com/repos/goingdark/going-dark/releases/latest\"",
+            "\"https://api.github.com/repos/DavidAroh/going-dark/releases/latest\"",
         )
     }
 
