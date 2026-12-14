@@ -2,9 +2,11 @@
 
 ![Going Dark banner](previews/banner.png)
 
-One switch turns the phone dark. Online is white paper; offline is black paper.
+Flip one switch and your phone goes quiet. The screen is white when you're online and black when you're not.
 
-**Go offline** turns off Wi-Fi, mobile data, and the cellular radio directly, with no root, no VPN, and no airplane mode. Callers cannot reach the phone while the radio is off, and an ongoing notification stays in the shade for as long as you remain offline. **Go online** (from the switch or the notification action) puts your previous settings back the way they were. The phone stays offline until you switch it back.
+**Go offline** and your calls, Wi-Fi and mobile data all switch off. People who call won't be able to reach you, and a notification stays on your phone to remind you. **Go online** when you're ready, from the switch or the notification, and everything returns to how you left it. Until then, you stay offline.
+
+**Before you use it:** emergency calls may not work while you're offline. Go online first if you need help.
 
 [**Download latest APK**](https://github.com/DavidAroh/going-dark/releases/latest) · **Android 11+ (API 30)** · **Powered by [Shizuku](https://github.com/RikkaApps/Shizuku)**
 
@@ -24,6 +26,8 @@ One switch turns the phone dark. Online is white paper; offline is black paper.
 6. Run a quick radio check before relying on the main switch: tap the sliders icon in the top bar to open **Diagnostics**, tap **Radio off**, place a test call from another phone to confirm you are unreachable, then tap **Radio on** and confirm signal returns.
 
 ## How it works
+
+Going Dark switches each connection off directly, with no root, no VPN and no airplane mode.
 
 Built with Kotlin, Jetpack Compose, Material 3, DataStore, and coroutines. Every privileged change runs through a Shizuku `UserService` executing under the `shell` identity (`uid 2000`), so the app process itself never requests `READ_PHONE_STATE` or root access.
 
