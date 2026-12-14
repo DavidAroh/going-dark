@@ -37,7 +37,7 @@ data class ShizukuUiState(
 class GoingDarkViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app = application as GoingDarkApplication
-    private val repository = OfflineRepository(application, app.stateStore, app.shizukuManager)
+    private val repository = app.offlineRepository
     private val notifier = OfflineNotifier(application)
 
     val persisted: StateFlow<PersistedState> = app.stateStore.state
@@ -96,6 +96,12 @@ class GoingDarkViewModel(application: Application) : AndroidViewModel(applicatio
                 syncNotification(state.intendedOffline, state.snapshot?.describe(), force = false)
             }
         }
+        // Refresh whenever the background offline guard snaps Wi-Fi or data back off.
+        viewModelScope.launch {
+            app.offlineGuard.enforcementTick.collect { tick ->
+                if (tick > 0L && !busy.value) refreshActual()
+            }
+        }
         // …and periodically while the ViewModel lives, so changes made in
         // system Settings are reflected without reopening the app.
         viewModelScope.launch {
@@ -114,7 +120,7 @@ class GoingDarkViewModel(application: Application) : AndroidViewModel(applicatio
         if (busy.value) return
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
-            actual.value = repository.readActual()
+            actual.value = repository.readAndEnforceActual()
         }
     }
 

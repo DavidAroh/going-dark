@@ -70,7 +70,7 @@ class OfflineNotifier(private val appContext: Context) {
         val savedText = snapshotDescription?.let {
             " Tap Go Online to restore exactly: $it."
         }.orEmpty()
-        val bigText = "Emergency calls may not work while the cellular radio is off." + savedText
+        val bigText = "Wi-Fi and mobile data stay off until you go online. Emergency calls may not work." + savedText
 
         val notification = NotificationCompat.Builder(appContext, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_goingdark)

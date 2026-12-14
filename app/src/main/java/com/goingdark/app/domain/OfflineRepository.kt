@@ -7,6 +7,7 @@ import com.goingdark.app.data.SavedSnapshot
 import com.goingdark.app.data.StateStore
 import com.goingdark.app.shizuku.IOfflineService
 import com.goingdark.app.shizuku.ShizukuManager
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -42,6 +43,10 @@ class OfflineRepository(
 ) {
     private val packageName: String = appContext.packageName
     private val mutex = Mutex()
+    private val activeUserOps = AtomicInteger(0)
+
+    private val operationInFlight: Boolean
+        get() = activeUserOps.get() > 0
 
     private suspend fun log(message: String) = store.appendLog(message)
 
@@ -92,6 +97,7 @@ class OfflineRepository(
     suspend fun readActual(): ActualState? = withContext(Dispatchers.IO) {
         val svc = service() ?: return@withContext null
         try {
+            drainServiceLockLog(svc)
             val subs = parseSubsResponse(svc.restricted("getSubscriptionIds") { it.getSubscriptionIds() })
             val subsCsv = if (subs.isEmpty()) "" else subs.joinToString(",")
             val settings = svc.restricted("getSettingsState") { it.getSettingsState() }
@@ -114,21 +120,95 @@ class OfflineRepository(
         }
     }
 
+    /**
+     * Used by UI polling and resume checks: when offline mode is active, forces
+     * any re-enabled Wi-Fi or mobile data back off before returning the reading
+     * so the offline screen stays locked dark without flickering.
+     */
+    suspend fun readAndEnforceActual(): ActualState? {
+        val intended = store.state.first().intendedOffline
+        if (intended && !operationInFlight && !mutex.isLocked) {
+            enforceOfflineNow(reason = "status check")?.let { return it }
+        }
+        return readActual()
+    }
+
+    /**
+     * Immediately turns Wi-Fi and/or mobile data back off if Going Dark is
+     * currently in verified offline mode. Safe to call from system callbacks;
+     * never blocks or fights an active Go Online / Go Offline transition.
+     */
+    suspend fun enforceOfflineNow(
+        reason: String,
+        forceWifiOff: Boolean = false,
+        forceDataOff: Boolean = false,
+    ): ActualState? = withContext(Dispatchers.IO) {
+        if (operationInFlight) return@withContext null
+        if (!store.state.first().intendedOffline) {
+            syncOfflineLockDisarmed()
+            return@withContext null
+        }
+        mutex.withLock {
+            if (operationInFlight || !store.state.first().intendedOffline) {
+                return@withLock null
+            }
+            val svc = service() ?: return@withLock null
+            setServiceOfflineLock(svc, active = true)
+            drainServiceLockLog(svc)
+
+            val current = readActual()
+            val targets = evaluateOfflineLock(
+                intendedOffline = true,
+                operationInFlight = operationInFlight,
+                wifiOn = forceWifiOff || current?.wifi == true,
+                dataOn = forceDataOff || current?.data == true,
+            )
+            if (!targets.any) return@withLock current
+
+            val enforceErrors = mutableListOf<String>()
+            if (targets.disableWifi) {
+                execChecked(svc, "svc wifi disable", enforceErrors, "Wi-Fi lock")
+                log("Offline lock ($reason): Wi-Fi was turned on; switched back off")
+            }
+            if (targets.disableData) {
+                execChecked(svc, "svc data disable", enforceErrors, "Mobile data lock")
+                log("Offline lock ($reason): mobile data was turned on; switched back off")
+            }
+            delay(250)
+            readActual()
+        }
+    }
+
+    suspend fun syncOfflineLockDisarmed() = withContext(Dispatchers.IO) {
+        val svc = service() ?: return@withContext
+        setServiceOfflineLock(svc, active = false)
+        drainServiceLockLog(svc)
+    }
+
     // ------------------------------------------------------------------
     // Go offline
     // ------------------------------------------------------------------
 
-    suspend fun goOffline(onStep: (String) -> Unit = {}): OpResult = mutex.withLock {
+    suspend fun goOffline(onStep: (String) -> Unit = {}): OpResult {
+        activeUserOps.incrementAndGet()
+        return try {
+            mutex.withLock { goOfflineLocked(onStep) }
+        } finally {
+            activeUserOps.decrementAndGet()
+        }
+    }
+
+    private suspend fun goOfflineLocked(onStep: (String) -> Unit): OpResult {
         val svc = awaitService() ?: run {
             log("GoOffline aborted: OfflineService not connected")
-            return@withLock OpResult(false, "Shizuku service is not connected. Nothing was changed.")
+            return OpResult(false, "Shizuku service is not connected. Nothing was changed.")
         }
         onStep("Reading current settings…")
         val persisted = store.state.first()
         val before = readActual()?.withExpectedSims(persisted.snapshot?.radio?.keys.orEmpty()) ?: run {
             val msg = "Could not read the current device state, so nothing was saved or changed."
             log("GoOffline aborted: $msg")
-            return@withLock OpResult(false, msg)
+            return OpResult(false, msg)
         }
         val errors = mutableListOf<String>()
 
@@ -138,7 +218,7 @@ class OfflineRepository(
         if (!before.radioKnown) {
             val msg = "Can’t verify every SIM. Check Shizuku and try again. No settings changed."
             log("GoOffline aborted: $msg ${before.readErrors}")
-            return@withLock OpResult(false, msg, before.readErrors)
+            return OpResult(false, msg, before.readErrors)
         }
         val subsForSnapshot = before.subs
         if (persisted.snapshot == null && !persisted.intendedOffline) {
@@ -164,7 +244,7 @@ class OfflineRepository(
             } else {
                 val msg = "Wi-Fi/mobile-data state could not be read, so no snapshot was saved and nothing was changed."
                 log("GoOffline aborted: $msg")
-                return@withLock OpResult(false, msg)
+                return OpResult(false, msg)
             }
         } else {
             log(
@@ -193,11 +273,13 @@ class OfflineRepository(
         val radioStillOn = after?.radioAllOn == true || (after?.radio?.values?.any { it } == true)
 
         val fullyOff = after?.verifiedOfflineFor(subsForSnapshot) == true
-        return@withLock if (fullyOff) {
+        return if (fullyOff) {
             store.setIntendedOffline(true)
-            log("GoOffline: verified OFFLINE (Wi-Fi off, data off, radio off). Saved state kept for restore.")
+            setServiceOfflineLock(svc, active = true)
+            log("GoOffline: verified OFFLINE (Wi-Fi off, data off, radio off). Offline lock armed; saved state kept for restore.")
             OpResult(success = true, headline = "Offline. Wi-Fi, mobile data and the cellular radio are off.")
         } else {
+            setServiceOfflineLock(svc, active = false)
             val detail = after?.let { actual ->
                 "Verified state now: Wi-Fi ${word(actual.wifi)}, mobile data ${word(actual.data)}, " +
                     "radio ${radioWord(actual.radio)}."
@@ -216,10 +298,19 @@ class OfflineRepository(
     // Go online (exact restore)
     // ------------------------------------------------------------------
 
-    suspend fun goOnline(onStep: (String) -> Unit = {}): OpResult = mutex.withLock {
+    suspend fun goOnline(onStep: (String) -> Unit = {}): OpResult {
+        activeUserOps.incrementAndGet()
+        return try {
+            mutex.withLock { goOnlineLocked(onStep) }
+        } finally {
+            activeUserOps.decrementAndGet()
+        }
+    }
+
+    private suspend fun goOnlineLocked(onStep: (String) -> Unit): OpResult {
         val svc = awaitService() ?: run {
             log("GoOnline aborted: OfflineService not connected")
-            return@withLock OpResult(
+            return OpResult(
                 false,
                 "Shizuku service is not connected. Restart Shizuku (see instructions), then tap Go Online again. Your saved settings are kept.",
             )
@@ -231,8 +322,11 @@ class OfflineRepository(
         val before = readActual() ?: run {
             val msg = "Could not read the current device state, so nothing was restored yet. Your saved settings are kept."
             log("GoOnline aborted: $msg")
-            return@withLock OpResult(false, msg)
+            return OpResult(false, msg)
         }
+
+        // Disarm the offline lock before re-enabling Wi-Fi or mobile data.
+        setServiceOfflineLock(svc, active = false)
 
         if (snapshot != null) {
             log("GoOnline: restoring saved state (${snapshot.describe()})")
@@ -310,7 +404,7 @@ class OfflineRepository(
             after.data == dataTarget &&
             radioMatches(after)
 
-        return@withLock if (matches) {
+        return if (matches) {
             store.clearSnapshot()
             log("GoOnline: verified restore complete. Saved state cleared.")
             OpResult(
@@ -322,6 +416,9 @@ class OfflineRepository(
                 },
             )
         } else {
+            // Leave offline lock disarmed while keeping the saved snapshot so
+            // Home surfaces "Restore saved settings" without undoing restored Wi-Fi/data.
+            store.setIntendedOffline(false)
             val detail = after?.let { actual ->
                 "Verified state now: Wi-Fi ${word(actual.wifi)}, mobile data ${word(actual.data)}, " +
                     "radio ${radioWord(actual.radio)}."
@@ -329,7 +426,7 @@ class OfflineRepository(
             log("GoOnline: PARTIAL FAILURE, saved state KEPT for retry. $detail Errors: ${errors.joinToString(" | ").ifEmpty { "none recorded" }}")
             OpResult(
                 success = false,
-                headline = "Restore did not fully succeed. Your saved settings are kept — tap Go Online again to retry.",
+                headline = "Restore did not fully succeed. Your saved settings are kept — tap Restore saved settings to retry.",
                 errors = errors,
                 radioStillOn = after?.radio?.values?.any { it } == true,
             )
@@ -377,10 +474,18 @@ class OfflineRepository(
         )
     }
 
-    suspend fun discardSnapshot() = mutex.withLock {
-        val persisted = store.state.first()
-        store.clearSnapshot()
-        log("Debug: discarded saved state (${persisted.snapshot?.describe() ?: "none"}) and cleared offline intent by hand")
+    suspend fun discardSnapshot() {
+        activeUserOps.incrementAndGet()
+        try {
+            mutex.withLock {
+                val persisted = store.state.first()
+                service()?.let { setServiceOfflineLock(it, active = false) }
+                store.clearSnapshot()
+                log("Debug: discarded saved state (${persisted.snapshot?.describe() ?: "none"}) and cleared offline intent by hand")
+            }
+        } finally {
+            activeUserOps.decrementAndGet()
+        }
     }
 
     // ------------------------------------------------------------------
@@ -401,6 +506,27 @@ class OfflineRepository(
             throw ServiceDead(e)
         } catch (e: RemoteException) {
             throw ServiceDead(e)
+        }
+    }
+
+    private fun setServiceOfflineLock(svc: IOfflineService, active: Boolean) {
+        try {
+            svc.restricted("setOfflineLock") { it.setOfflineLock(active) }
+        } catch (e: ServiceDead) {
+            shizuku.onServiceCallDied()
+        }
+    }
+
+    private suspend fun drainServiceLockLog(svc: IOfflineService) {
+        val lines = try {
+            svc.restricted("drainLockLog") { it.drainLockLog() }
+        } catch (_: ServiceDead) {
+            return
+        }
+        if (lines.isBlank()) return
+        for (line in lines.lineSequence()) {
+            val trimmed = line.trim()
+            if (trimmed.isNotEmpty()) log(trimmed)
         }
     }
 

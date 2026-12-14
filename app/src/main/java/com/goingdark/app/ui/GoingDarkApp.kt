@@ -498,7 +498,7 @@ private fun HomeScreen(
         ConfirmSheet(
             visible = showConfirm,
             headline = "Go offline?",
-            body = "Going Dark will turn off Wi-Fi, mobile data and the cellular radio. Emergency calls may not work until you go online.",
+            body = "Going Dark will turn off Wi-Fi, mobile data and the cellular radio, and keep Wi-Fi and mobile data off until you go online. Emergency calls may not work while offline.",
             savedText = if (persisted.snapshot != null) {
                 "Saved settings: ${persisted.snapshot.describe()}"
             } else {

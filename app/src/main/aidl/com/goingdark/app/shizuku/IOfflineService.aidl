@@ -22,6 +22,8 @@ interface IOfflineService {
     String getSubscriptionIds();
     String getRadioState(String subIdsCsv);
     String setRadio(String subIdsCsv, boolean turnOn, String callingPackage);
+    String setOfflineLock(boolean active);
+    String drainLockLog();
     int getPid();
     void destroy();
 }

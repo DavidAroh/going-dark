@@ -182,7 +182,7 @@ class ShizukuManager(
         val args = Shizuku.UserServiceArgs(
             ComponentName(appContext.packageName, OfflineService::class.java.name),
         )
-            .daemon(false)
+            .daemon(true)
             .processNameSuffix("offline_service")
             .debuggable(BuildConfig.DEBUG)
             .version(BuildConfig.VERSION_CODE)

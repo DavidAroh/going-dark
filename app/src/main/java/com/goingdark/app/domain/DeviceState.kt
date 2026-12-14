@@ -71,3 +71,34 @@ fun partialExplanation(actual: ActualState): String = when {
     actual.wifi == true -> "Wi-Fi is still on."
     else -> "Mobile data is still on."
 }
+
+data class OfflineLockTargets(
+    val disableWifi: Boolean,
+    val disableData: Boolean,
+) {
+    val any: Boolean get() = disableWifi || disableData
+}
+
+/** Android WifiManager states 2 (ENABLING) and 3 (ENABLED) mean Wi-Fi is turning on or on. */
+fun isWifiStateTurningOnOrOn(wifiEnabledState: Int): Boolean =
+    wifiEnabledState == 2 || wifiEnabledState == 3
+
+/**
+ * Decides which connections must be forced back off while Going Dark holds
+ * the phone in verified offline mode. Never fires during an active repository
+ * transition (such as Go Online) or when offline mode is not active.
+ */
+fun evaluateOfflineLock(
+    intendedOffline: Boolean,
+    operationInFlight: Boolean,
+    wifiOn: Boolean,
+    dataOn: Boolean,
+): OfflineLockTargets {
+    if (!intendedOffline || operationInFlight) {
+        return OfflineLockTargets(disableWifi = false, disableData = false)
+    }
+    return OfflineLockTargets(
+        disableWifi = wifiOn,
+        disableData = dataOn,
+    )
+}

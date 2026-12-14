@@ -1,4 +1,4 @@
-# Going Dark 1.1.0 interface review
+# Going Dark 1.2.0 interface review
 
 ## Scope and coverage
 
@@ -38,7 +38,7 @@ No actionable interface findings remain open in the inspected scope.
 ## Verification
 
 ### Passed
-- **Unit tests (`.\gradlew.bat testDebugUnitTest --no-daemon`):** 13/13 passed (`RecoveryTest`: 5, `StatusDerivationTest`: 5, `UpdateManagerTest`: 3).
+- **Unit tests (`.\gradlew.bat testDebugUnitTest --no-daemon`):** 17/17 passed (`OfflineLockTest`: 4, `RecoveryTest`: 5, `StatusDerivationTest`: 5, `UpdateManagerTest`: 3).
 - **Android lint (`.\gradlew.bat lintDebug --no-daemon`):** 0 errors, 33 warnings (dependency/PrivateApi informational warnings only).
 - **Rendered UI previews (`recordPaparazziDebug` against SDK 34/35 preview harness):** All 10 snapshots rendered and visually inspected in `previews/` (`online`, `offline`, `recover`, `setup`, `debug`, each at standard Pixel 5 and 320 dp / 200% font scale). Confirmed legible sun/crescent switch icons, adaptive stacked chips, wrapped buttons/diagnostics, flush left edge on Diagnostics, and no clipping or overlap.
 - **WCAG 2.2 contrast (programmatic luminance check on `Theme.kt` tokens):**
@@ -46,8 +46,8 @@ No actionable interface findings remain open in the inspected scope.
   - Offline: text on background **21.00:1**, text on surface **19.17:1**, muted on background **8.33:1**, muted on surface **7.60:1**, disabled button muted on border **5.69:1**.
   - All active interactive outlines (`DarkSwitch`, `SecondaryButton`, `WarningCard`, off `ConnectionChip`) use `palette.text` at **21.00:1** (exceeds 3:1 non-text contrast).
 - **APK packaging & verification (`assembleDebug`, `assembleRelease`, `zipalign`, `apksigner`, `aapt2`):**
-  - `Going-Dark-1.1.0.apk` (2.40 MB, R8-minified + resource-shrunk, aligned, APK Signature Scheme v3 verified with SHA-256 cert `570830e7...` matching the existing `1.0.0` debug build for in-place upgrade).
-  - Confirmed `versionCode=2`, `versionName=1.1.0`, `minSdk=30`, `targetSdk=36`, R8-preserved `OfflineService` / `IOfflineService` / `ShizukuProvider`, and updated UI bytecode inside DEX.
+  - `Going-Dark-1.2.0.apk` (R8-minified + resource-shrunk, aligned, APK Signature Scheme v3 verified with SHA-256 cert `570830e7...` matching prior debug-signed releases for in-place upgrade).
+  - Confirmed `versionCode=3`, `versionName=1.2.0`, `minSdk=30`, `targetSdk=36`, R8-preserved `OfflineService` / `IOfflineService` / `ShizukuProvider`, and offline Wi-Fi/data lock bytecode inside DEX.
 
 ### Not verified
 - **Live Android device / Galaxy A17 testing (`adb devices` returned no attached devices):**
