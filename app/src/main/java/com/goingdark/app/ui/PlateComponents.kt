@@ -12,9 +12,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -33,6 +36,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -83,6 +87,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.goingdark.app.domain.OfflineDuration
 import com.goingdark.app.domain.StatusKind
 import com.goingdark.app.domain.UpdateUiState
 import com.goingdark.app.domain.statusHeadline
@@ -256,8 +261,12 @@ fun StatusHeadline(kind: StatusKind, subline: String?) {
             textAlign = TextAlign.Center, color = palette.text)
         if (subline != null) {
             Spacer(Modifier.height(8.dp))
-            Text(subline, style = MaterialTheme.typography.bodyLarge,
-                textAlign = TextAlign.Center, color = palette.muted)
+            Text(
+                subline,
+                style = MaterialTheme.typography.bodyLarge.copy(fontFeatureSettings = "tnum"),
+                textAlign = TextAlign.Center,
+                color = palette.muted,
+            )
         }
     }
 }
@@ -606,6 +615,51 @@ private fun MonoBottomSheet(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun DurationSelector(
+    selected: OfflineDuration,
+    onSelect: (OfflineDuration) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalMono.current
+    val shape = RoundedCornerShape(16.dp)
+    Column(modifier.fillMaxWidth()) {
+        SectionLabel("Auto-restore")
+        Spacer(Modifier.height(8.dp))
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OfflineDuration.entries.forEach { option ->
+                val active = option == selected
+                val ink = if (active) palette.inverse else palette.text
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(shape)
+                        .background(if (active) palette.text else Color.Transparent, shape)
+                        .then(if (active) Modifier else Modifier.border(1.dp, palette.text, shape))
+                        .selectable(
+                            selected = active,
+                            onClick = { onSelect(option) },
+                            role = Role.RadioButton,
+                        )
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        option.chipLabel,
+                        style = if (active) MaterialTheme.typography.labelLarge else MaterialTheme.typography.bodyLarge,
+                        color = ink,
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun ConfirmSheet(
     visible: Boolean,
@@ -617,6 +671,7 @@ fun ConfirmSheet(
     reducedMotion: Boolean,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
+    extraContent: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     val palette = LocalMono.current
     MonoBottomSheet(
@@ -635,6 +690,10 @@ fun ConfirmSheet(
         )
         Spacer(Modifier.height(12.dp))
         Text(body, style = MaterialTheme.typography.bodyLarge, color = palette.muted)
+        if (extraContent != null) {
+            Spacer(Modifier.height(16.dp))
+            extraContent()
+        }
         Spacer(Modifier.height(16.dp))
         Box(
             Modifier

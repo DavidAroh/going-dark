@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Quick Settings tile icon (Offline / active): capsule switch with thumb at bottom. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M12,2.5 C14.76,2.5 17,4.74 17,7.5 L17,16.5 C17,19.26 14.76,21.5 12,21.5 C9.24,21.5 7,19.26 7,16.5 L7,7.5 C7,4.74 9.24,2.5 12,2.5 Z"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.9" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M12,16.4 m-2.9,0 a2.9,2.9 0 1,0 5.8,0 a2.9,2.9 0 1,0 -5.8,0" />
+</vector>

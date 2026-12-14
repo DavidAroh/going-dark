@@ -10,6 +10,8 @@ import com.goingdark.app.shizuku.ShizukuManager
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -44,6 +46,8 @@ class OfflineRepository(
     private val packageName: String = appContext.packageName
     private val mutex = Mutex()
     private val activeUserOps = AtomicInteger(0)
+    private val _operationRunning = MutableStateFlow(false)
+    val operationRunning: StateFlow<Boolean> = _operationRunning
 
     private val operationInFlight: Boolean
         get() = activeUserOps.get() > 0
@@ -189,16 +193,17 @@ class OfflineRepository(
     // Go offline
     // ------------------------------------------------------------------
 
-    suspend fun goOffline(onStep: (String) -> Unit = {}): OpResult {
+    suspend fun goOffline(durationMillis: Long = 0L, onStep: (String) -> Unit = {}): OpResult {
         activeUserOps.incrementAndGet()
+        _operationRunning.value = true
         return try {
-            mutex.withLock { goOfflineLocked(onStep) }
+            mutex.withLock { goOfflineLocked(durationMillis, onStep) }
         } finally {
-            activeUserOps.decrementAndGet()
+            _operationRunning.value = activeUserOps.decrementAndGet() > 0
         }
     }
 
-    private suspend fun goOfflineLocked(onStep: (String) -> Unit): OpResult {
+    private suspend fun goOfflineLocked(durationMillis: Long, onStep: (String) -> Unit): OpResult {
         val svc = awaitService() ?: run {
             log("GoOffline aborted: OfflineService not connected")
             return OpResult(false, "Shizuku service is not connected. Nothing was changed.")
@@ -274,11 +279,15 @@ class OfflineRepository(
 
         val fullyOff = after?.verifiedOfflineFor(subsForSnapshot) == true
         return if (fullyOff) {
+            val untilMillis = if (durationMillis > 0L) System.currentTimeMillis() + durationMillis else 0L
+            store.setOfflineUntil(untilMillis)
             store.setIntendedOffline(true)
             setServiceOfflineLock(svc, active = true)
-            log("GoOffline: verified OFFLINE (Wi-Fi off, data off, radio off). Offline lock armed; saved state kept for restore.")
+            val timerNote = if (untilMillis > 0L) " Auto-restore timer set for ${durationMillis / 60_000L} min." else ""
+            log("GoOffline: verified OFFLINE (Wi-Fi off, data off, radio off). Offline lock armed; saved state kept for restore.$timerNote")
             OpResult(success = true, headline = "Offline. Wi-Fi, mobile data and the cellular radio are off.")
         } else {
+            store.setOfflineUntil(0L)
             setServiceOfflineLock(svc, active = false)
             val detail = after?.let { actual ->
                 "Verified state now: Wi-Fi ${word(actual.wifi)}, mobile data ${word(actual.data)}, " +
@@ -300,10 +309,11 @@ class OfflineRepository(
 
     suspend fun goOnline(onStep: (String) -> Unit = {}): OpResult {
         activeUserOps.incrementAndGet()
+        _operationRunning.value = true
         return try {
             mutex.withLock { goOnlineLocked(onStep) }
         } finally {
-            activeUserOps.decrementAndGet()
+            _operationRunning.value = activeUserOps.decrementAndGet() > 0
         }
     }
 
@@ -418,6 +428,7 @@ class OfflineRepository(
         } else {
             // Leave offline lock disarmed while keeping the saved snapshot so
             // Home surfaces "Restore saved settings" without undoing restored Wi-Fi/data.
+            store.setOfflineUntil(0L)
             store.setIntendedOffline(false)
             val detail = after?.let { actual ->
                 "Verified state now: Wi-Fi ${word(actual.wifi)}, mobile data ${word(actual.data)}, " +

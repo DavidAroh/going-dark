@@ -47,6 +47,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -88,10 +89,13 @@ import com.goingdark.app.BuildConfig
 import com.goingdark.app.MainActivity
 import com.goingdark.app.data.PersistedState
 import com.goingdark.app.domain.ActualState
+import com.goingdark.app.domain.OfflineDuration
 import com.goingdark.app.domain.OpResult
 import com.goingdark.app.domain.StatusKind
 import com.goingdark.app.domain.UpdateUiState
 import com.goingdark.app.domain.deriveStatus
+import com.goingdark.app.domain.formatClockTime
+import com.goingdark.app.domain.formatRemainingDuration
 import com.goingdark.app.domain.partialExplanation
 import com.goingdark.app.ui.theme.LocalMono
 import com.goingdark.app.ui.theme.MonochromeTheme
@@ -100,6 +104,7 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.hypot
 import kotlin.math.max
+import kotlinx.coroutines.delay
 
 private const val SCREEN_SETUP = "setup"
 private const val SCREEN_HOME = "home"
@@ -123,12 +128,20 @@ fun GoingDarkApp(viewModel: GoingDarkViewModel) {
         ActivityResultContracts.RequestPermission(),
     ) { granted -> viewModel.onNotificationPermissionResult(granted) }
 
-    // "Go Online" action on the fixed offline notice lands here.
+    // "Go Online" action on the fixed offline notice lands here, and
+    // first-time Quick Settings tile taps can open the Go Offline sheet.
     val activity = LocalActivity.current as? MainActivity
+    var openConfirmFromTile by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(activity?.goOnlineRequested) {
         if (activity?.goOnlineRequested == true) {
             viewModel.goOnline()
             activity.goOnlineRequested = false
+        }
+    }
+    LaunchedEffect(activity?.promptOfflineRequested) {
+        if (activity?.promptOfflineRequested == true) {
+            openConfirmFromTile = true
+            activity.promptOfflineRequested = false
         }
     }
 
@@ -267,14 +280,17 @@ fun GoingDarkApp(viewModel: GoingDarkViewModel) {
                         busyStep = busyStep,
                         lastResult = lastResult,
                         notificationBlocked = notificationBlocked,
-                        onGoOfflineConfirmed = {
+                        openConfirmSignal = openConfirmFromTile,
+                        onConsumeConfirmSignal = { openConfirmFromTile = false },
+                        onGoOfflineConfirmed = { duration ->
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                                 viewModel.needsNotificationPermission()
                             ) {
                                 notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                             }
-                            viewModel.goOffline()
+                            viewModel.goOffline(duration)
                         },
+                        onCancelTimer = { viewModel.cancelOfflineTimer() },
                         onAllowNotifications = {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                 notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -401,7 +417,10 @@ private fun HomeScreen(
     busyStep: String?,
     lastResult: OpResult?,
     notificationBlocked: Boolean,
-    onGoOfflineConfirmed: () -> Unit,
+    openConfirmSignal: Boolean = false,
+    onConsumeConfirmSignal: () -> Unit = {},
+    onGoOfflineConfirmed: (OfflineDuration) -> Unit,
+    onCancelTimer: () -> Unit = {},
     onAllowNotifications: () -> Unit,
     onGoOnline: () -> Unit,
     onRefresh: () -> Unit,
@@ -410,6 +429,31 @@ private fun HomeScreen(
     onThumbCenter: (Offset) -> Unit,
 ) {
     var showConfirm by rememberSaveable { mutableStateOf(false) }
+    var selectedDuration by rememberSaveable { mutableStateOf(OfflineDuration.UNTIL_SWITCHED) }
+    LaunchedEffect(openConfirmSignal) {
+        if (openConfirmSignal) {
+            selectedDuration = OfflineDuration.UNTIL_SWITCHED
+            showConfirm = true
+            onConsumeConfirmSignal()
+        }
+    }
+    val nowMillis by produceState(initialValue = System.currentTimeMillis(), key1 = persisted.offlineUntilMillis) {
+        value = System.currentTimeMillis()
+        if (persisted.offlineUntilMillis > 0L) {
+            while (true) {
+                delay(15_000L)
+                value = System.currentTimeMillis()
+            }
+        }
+    }
+    val activeTimerRemaining = if (persisted.intendedOffline && persisted.offlineUntilMillis > nowMillis) {
+        formatRemainingDuration(persisted.offlineUntilMillis, nowMillis)
+    } else {
+        null
+    }
+    val offlineTimerSubline = activeTimerRemaining?.let { remaining ->
+        "Back online at ${formatClockTime(persisted.offlineUntilMillis)} \u00B7 $remaining"
+    }
     val kind = deriveStatus(actual)
     val offlineChecked = persisted.intendedOffline || kind == StatusKind.OFFLINE
     val reducedMotion = rememberReducedMotion()
@@ -435,7 +479,7 @@ private fun HomeScreen(
             Spacer(Modifier.weight(1f))
             StatusHeadline(kind, when (kind) {
                 StatusKind.ONLINE -> null
-                StatusKind.OFFLINE -> null
+                StatusKind.OFFLINE -> offlineTimerSubline
                 StatusKind.PARTIAL -> actual?.let(::partialExplanation)
                 StatusKind.UNKNOWN -> "Waiting for a reading from Shizuku."
             })
@@ -452,7 +496,12 @@ private fun HomeScreen(
                     status = kind,
                     reducedMotion = reducedMotion,
                     onToggle = { toOffline ->
-                        if (toOffline) showConfirm = true else onGoOnline()
+                        if (toOffline) {
+                            selectedDuration = OfflineDuration.UNTIL_SWITCHED
+                            showConfirm = true
+                        } else {
+                            onGoOnline()
+                        }
                     },
                     onThumbCenter = onThumbCenter,
                 )
@@ -465,6 +514,14 @@ private fun HomeScreen(
                 color = palette.muted,
                 textAlign = TextAlign.Center,
             )
+            if (activeTimerRemaining != null && !busy) {
+                Spacer(Modifier.height(4.dp))
+                MonoTextButton(
+                    label = "Cancel timer",
+                    onClick = onCancelTimer,
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                )
+            }
             Spacer(Modifier.weight(1f))
             Spacer(Modifier.height(32.dp))
             ConnectionChips(actual, stacked)
@@ -510,9 +567,15 @@ private fun HomeScreen(
             reducedMotion = reducedMotion,
             onConfirm = {
                 showConfirm = false
-                onGoOfflineConfirmed()
+                onGoOfflineConfirmed(selectedDuration)
             },
             onDismiss = { showConfirm = false },
+            extraContent = {
+                DurationSelector(
+                    selected = selectedDuration,
+                    onSelect = { selectedDuration = it },
+                )
+            },
         )
     }
 }
@@ -782,6 +845,14 @@ private fun DebugScreen(
                 if (persisted.intendedOffline) "Yes" else "No",
             )
             DetailLine("Saved settings", persisted.snapshot?.describe() ?: "None")
+            DetailLine(
+                "Auto-restore timer",
+                if (persisted.intendedOffline && persisted.offlineUntilMillis > System.currentTimeMillis()) {
+                    "Until ${formatClockTime(persisted.offlineUntilMillis)}"
+                } else {
+                    "Off"
+                },
+            )
             Spacer(Modifier.height(16.dp))
             SecondaryButton(
                 "Discard saved settings",

@@ -12,6 +12,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.goingdark.app.MainActivity
 import com.goingdark.app.R
+import com.goingdark.app.domain.formatClockTime
 
 /**
  * The fixed (ongoing) notification shown while Going Dark considers the
@@ -42,7 +43,7 @@ class OfflineNotifier(private val appContext: Context) {
     fun needsPermissionRequest(): Boolean =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !canPost()
 
-    fun showOffline(snapshotDescription: String?) {
+    fun showOffline(snapshotDescription: String?, offlineUntilMillis: Long = 0L) {
         if (!canPost()) return
         ensureChannel()
 
@@ -67,6 +68,12 @@ class OfflineNotifier(private val appContext: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val activeTimer = offlineUntilMillis > System.currentTimeMillis()
+        val title = if (activeTimer) {
+            "Going Dark · Offline until ${formatClockTime(offlineUntilMillis)}"
+        } else {
+            "Going Dark · Offline mode"
+        }
         val savedText = snapshotDescription?.let {
             " Tap Go Online to restore exactly: $it."
         }.orEmpty()
@@ -74,7 +81,7 @@ class OfflineNotifier(private val appContext: Context) {
 
         val notification = NotificationCompat.Builder(appContext, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_goingdark)
-            .setContentTitle("Going Dark · Offline mode")
+            .setContentTitle(title)
             .setContentText("Open Going Dark to check connections or restore settings")
             .setStyle(NotificationCompat.BigTextStyle().bigText(bigText))
             .setOngoing(true)

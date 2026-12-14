@@ -1,8 +1,8 @@
-# Going Dark 1.2.0 interface review
+# Going Dark 1.3.0 interface review
 
 ## Scope and coverage
 
-- **Scope:** Setup, Home (online, offline, partial/recovery, error states), Diagnostics, and the confirmation and in-app update bottom sheets.
+- **Scope:** Setup, Home (online, offline, timed offline countdown, partial/recovery, error states), Diagnostics, the confirmation (with auto-restore duration selector) and in-app update bottom sheets, and the Quick Settings `TileService`.
 - **Stack and conventions:** Native Android (Kotlin, Jetpack Compose, Material 3, DataStore, Shizuku). Visual and motion conventions come from [README.md](README.md) and the supplied Monochrome Design System specification (strictly monochrome online/offline inversion, Instrument Serif + Manrope, 4–48 dp spacing scale, 16/24/full radii, 1 dp / 2 dp borders, no shadows/gradients/blur/glass, 600 ms circular reveal from switch thumb, 150 ms reduced-motion crossfade).
 - **Review boundary:** All screen layouts and rendered states were reviewed in source and across 10 Paparazzi snapshot renders (standard Pixel 5 and 320 dp width at 200% font scale). Modal bottom sheets (`ConfirmSheet`, `UpdateSheet`), keyboard focus traversal, TalkBack announcements, live circular-reveal timing, and Galaxy A17 cellular radio control were reviewed in source only because no physical device or emulator is connected; those runtime checks are marked **Not verified** below.
 - Paths below are relative to `app/src/main/java/com/goingdark/app/`.
@@ -38,7 +38,7 @@ No actionable interface findings remain open in the inspected scope.
 ## Verification
 
 ### Passed
-- **Unit tests (`.\gradlew.bat testDebugUnitTest --no-daemon`):** 17/17 passed (`OfflineLockTest`: 4, `RecoveryTest`: 5, `StatusDerivationTest`: 5, `UpdateManagerTest`: 3).
+- **Unit tests (`.\gradlew.bat testDebugUnitTest --no-daemon`):** 20/20 passed (`OfflineLockTest`: 4, `OfflineTimerTest`: 3, `RecoveryTest`: 5, `StatusDerivationTest`: 5, `UpdateManagerTest`: 3).
 - **Android lint (`.\gradlew.bat lintDebug --no-daemon`):** 0 errors, 33 warnings (dependency/PrivateApi informational warnings only).
 - **Rendered UI previews (`recordPaparazziDebug` against SDK 34/35 preview harness):** All 10 snapshots rendered and visually inspected in `previews/` (`online`, `offline`, `recover`, `setup`, `debug`, each at standard Pixel 5 and 320 dp / 200% font scale). Confirmed legible sun/crescent switch icons, adaptive stacked chips, wrapped buttons/diagnostics, flush left edge on Diagnostics, and no clipping or overlap.
 - **WCAG 2.2 contrast (programmatic luminance check on `Theme.kt` tokens):**
@@ -46,8 +46,8 @@ No actionable interface findings remain open in the inspected scope.
   - Offline: text on background **21.00:1**, text on surface **19.17:1**, muted on background **8.33:1**, muted on surface **7.60:1**, disabled button muted on border **5.69:1**.
   - All active interactive outlines (`DarkSwitch`, `SecondaryButton`, `WarningCard`, off `ConnectionChip`) use `palette.text` at **21.00:1** (exceeds 3:1 non-text contrast).
 - **APK packaging & verification (`assembleDebug`, `assembleRelease`, `zipalign`, `apksigner`, `aapt2`):**
-  - `Going-Dark-1.2.0.apk` (R8-minified + resource-shrunk, aligned, APK Signature Scheme v3 verified with SHA-256 cert `570830e7...` matching prior debug-signed releases for in-place upgrade).
-  - Confirmed `versionCode=3`, `versionName=1.2.0`, `minSdk=30`, `targetSdk=36`, R8-preserved `OfflineService` / `IOfflineService` / `ShizukuProvider`, and offline Wi-Fi/data lock bytecode inside DEX.
+  - `Going-Dark-1.3.0.apk` (R8-minified + resource-shrunk, aligned, APK Signature Scheme v3 verified with SHA-256 cert `570830e7...` matching prior debug-signed releases for in-place upgrade).
+  - Confirmed `versionCode=4`, `versionName=1.3.0`, `minSdk=30`, `targetSdk=36`, R8-preserved `OfflineService` / `IOfflineService` / `ShizukuProvider` / `GoingDarkTileService` / `AutoRestoreReceiver`, and updated DEX bytecode.
 
 ### Not verified
 - **Live Android device / Galaxy A17 testing (`adb devices` returned no attached devices):**

@@ -4,7 +4,7 @@
 
 Flip one switch and your phone goes quiet. The screen is white when you're online and black when you're not.
 
-**Go offline** and your calls, Wi-Fi and mobile data all switch off, and Wi-Fi and mobile data stay locked off if tapped in Quick Settings. People who call won't be able to reach you, and a notification stays on your phone to remind you. **Go online** when you're ready, from the switch or the notification, and everything returns to how you left it. Until then, you stay offline.
+**Go offline** and your calls, Wi-Fi and mobile data all switch off, and Wi-Fi and mobile data stay locked off if tapped in Quick Settings. Choose an optional auto-restore timer (`30 min`, `1 hr`, `2 hr`, or `8 hr`) or stay dark until you switch back. People who call won't be able to reach you, and a notification stays on your phone to remind you. **Go online** when you're ready, from the switch, the Quick Settings tile, or the notification, and everything returns to how you left it.
 
 **Before you use it:** emergency calls may not work while you're offline. Go online first if you need help.
 
@@ -18,7 +18,7 @@ Flip one switch and your phone goes quiet. The screen is white when you're onlin
 
 ## Install and first run
 
-1. Download **`Going-Dark-v1.2.0.apk`** from [Releases](https://github.com/DavidAroh/going-dark/releases/latest) and install it on your phone.
+1. Download **`Going-Dark-v1.3.0.apk`** from [Releases](https://github.com/DavidAroh/going-dark/releases/latest) and install it on your phone.
 2. Install **Shizuku** from [Google Play](https://play.google.com/store/apps/details?id=moe.shizuku.privileged.api) or [GitHub Releases](https://github.com/RikkaApps/Shizuku/releases).
 3. In system **Settings -> System -> Developer options**, turn on **Wireless debugging** (if Developer options is hidden, open **About phone** and tap **Build number** seven times).
 4. Open **Shizuku**, tap **Start** under Wireless debugging, and pair with the code shown in the system notification. Pairing is once per device; after a reboot you only tap **Start** again.
@@ -33,10 +33,10 @@ Built with Kotlin, Jetpack Compose, Material 3, DataStore, and coroutines. Every
 
 ```text
 +---------------------------- app process ----------------------------+
-| MainActivity -> Compose UI (Setup / Home / Diagnostics)             |
-| GoingDarkViewModel -> OfflineRepository <- OfflineGuard             |
-|   * reads persisted snapshot + activity log from DataStore          |
-|   * watches Wi-Fi / mobile-data toggles while offline               |
+| MainActivity / GoingDarkTileService -> OfflineRepository            |
+|   * reads persisted snapshot, timer, and activity log (DataStore)   |
+|   * OfflineGuard: watches Wi-Fi / mobile-data toggles while offline |
+|   * OfflineTimerScheduler + AlarmManager: optional auto-restore     |
 |   * ShizukuManager: tracks binder/permission, binds UserService     |
 +----------------------------------+----------------------------------+
                                    | IOfflineService.aidl (Binder)
@@ -79,6 +79,8 @@ For dual-SIM phones, the service queries the active subscription list and falls 
 
 The Home headline (**Online**, **Offline**, **Partially offline**, or **Status unknown**) always comes from actual device readback rather than saved intent. Going Dark refreshes the reading on resume, after every operation, when the Shizuku service reconnects, and every 10 seconds while open.
 
+- **Quick Settings tile:** Add **Going Dark** to Android's Quick Settings shade to check reachability (`Online`, `Offline`, `Until <time>`, or `Setup needed`) and toggle Offline and Online in one tap (after unlocking the phone). Long-pressing the tile opens Going Dark directly.
+- **Optional auto-restore timer:** Pick `30 min`, `1 hr`, `2 hr`, or `8 hr` in the **Go offline?** confirmation sheet (or keep the default `Until switched`). Backed by a Doze-safe `AlarmManager` wakeup (`setExactAndAllowWhileIdle` with automatic fallback) and an in-process timer, with live countdown and one-tap **Cancel timer** on Home.
 - **Quick Settings Wi-Fi and data lock:** While Going Dark holds the phone in verified offline mode, both an in-app observer (`OfflineGuard`, watching `WIFI_STATE_CHANGED` and `Settings.Global`) and the privileged Shizuku daemon (`OfflineService.setOfflineLock`, running under `uid 2000` even if Going Dark is closed from Recents) watch Wi-Fi and mobile data. Turning either toggle back on in Quick Settings or Android Settings switches it straight back off and logs the event until you **Go online**.
 - **Confirmation and emergency calls:** Going offline asks for confirmation first and keeps a warning card visible while any cellular radio is off, since emergency calls cannot connect without radio power on many carriers.
 - **Ongoing offline notification:** After a verified offline transition, Going Dark posts an ongoing notification (*Going Dark · Offline mode*) listing what will be restored and offering a one-tap **Go Online** action. On Android 13+, the app requests notification permission on first use and shows an **Allow notifications** warning card if blocked. On Android 14+, where users can swipe away ongoing notifications, Going Dark re-posts the notice whenever it returns to the foreground while offline.
@@ -103,16 +105,18 @@ Display headlines and titles use **Instrument Serif** 400 (`48/52` and `36/40`).
 
 ```text
 app/src/main/java/com/goingdark/app/
-  GoingDarkApplication.kt          App entry; owns StateStore, ShizukuManager, OfflineRepository, OfflineGuard
-  MainActivity.kt                  Edge-to-edge Compose host and notification intent handoff
-  data/StateStore.kt               DataStore persistence for snapshots, offline intent, and logs
+  GoingDarkApplication.kt          App entry; owns StateStore, ShizukuManager, OfflineRepository, OfflineGuard, OfflineTimerScheduler
+  MainActivity.kt                  Edge-to-edge Compose host and notification / tile intent handoff
+  data/StateStore.kt               DataStore persistence for snapshots, offline intent, timer, and logs
   domain/DeviceState.kt            ActualState model, status derivation, and offline lock policy
   domain/OfflineGuard.kt           Event-driven Wi-Fi and mobile-data lock watcher while offline
   domain/OfflineRepository.kt      Offline/online transitions, radio probing, lock sync, and verification
+  domain/OfflineTimer.kt           Optional auto-restore presets, AlarmManager scheduler, and receiver
   domain/UpdateManager.kt          HTTPS release manifest checks, SHA-256 verification, installer handoff
   notification/OfflineNotifier.kt  Ongoing offline notification and Go Online action
   shizuku/ShizukuManager.kt        Shizuku binder lifecycle, permissions, and UserService binding
-  shizuku/OfflineService.kt        Shell-process UserService (svc, settings, ITelephony, ISub)
+  shizuku/OfflineService.kt        Shell-process UserService (svc, settings, ITelephony, ISub, lock guard)
+  tile/GoingDarkTileService.kt     Quick Settings tile for shade status and one-tap toggling
   ui/GoingDarkApp.kt               Setup, Home, and Diagnostics screens plus circular reveal
   ui/GoingDarkViewModel.kt         UI state flows, periodic polling, and operation runner
   ui/PlateComponents.kt            Monochrome switch, buttons, chips, cards, and bottom sheets
@@ -121,6 +125,7 @@ app/src/main/java/com/goingdark/app/
 app/src/main/aidl/.../IOfflineService.aidl
 app/src/test/java/com/goingdark/app/domain/
   OfflineLockTest.kt               Offline Wi-Fi and mobile-data lock policy tests
+  OfflineTimerTest.kt              Auto-restore deadline, expiration, and duration formatting tests
   RecoveryTest.kt                  Dual-SIM readback and partial-failure recovery tests
   StatusDerivationTest.kt          Headline status derivation tests
   UpdateManagerTest.kt             Semantic tag and versionCode comparison tests

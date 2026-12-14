@@ -7,12 +7,11 @@ import com.goingdark.app.BuildConfig
 import com.goingdark.app.GoingDarkApplication
 import com.goingdark.app.data.PersistedState
 import com.goingdark.app.domain.ActualState
-import com.goingdark.app.domain.OfflineRepository
+import com.goingdark.app.domain.OfflineDuration
 import com.goingdark.app.domain.OpResult
 import com.goingdark.app.domain.UpdateInfo
 import com.goingdark.app.domain.UpdateManager
 import com.goingdark.app.domain.UpdateUiState
-import com.goingdark.app.notification.OfflineNotifier
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -38,7 +37,7 @@ class GoingDarkViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val app = application as GoingDarkApplication
     private val repository = app.offlineRepository
-    private val notifier = OfflineNotifier(application)
+    private val notifier = app.offlineNotifier
 
     val persisted: StateFlow<PersistedState> = app.stateStore.state
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PersistedState())
@@ -58,12 +57,15 @@ class GoingDarkViewModel(application: Application) : AndroidViewModel(applicatio
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ShizukuUiState())
 
     val actual = MutableStateFlow<ActualState?>(null)
-    val busy = MutableStateFlow(false)
+    private val localBusy = MutableStateFlow(false)
+    val busy: StateFlow<Boolean> = combine(localBusy, repository.operationRunning) { local, remote ->
+        local || remote
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
     val busyStep = MutableStateFlow<String?>(null)
     val lastResult = MutableStateFlow<OpResult?>(null)
 
     /** True while offline but Android will not let us post the fixed notice. */
-    val notificationBlocked = MutableStateFlow(false)
+    val notificationBlocked: StateFlow<Boolean> = app.notificationBlocked
 
     val updateState = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
     val canInstallPackages = MutableStateFlow(false)
@@ -75,12 +77,6 @@ class GoingDarkViewModel(application: Application) : AndroidViewModel(applicatio
     private var downloadJob: Job? = null
     private var downloaded: Pair<String, File>? = null
 
-    @Volatile
-    private var lastNotifiedOffline: Boolean? = null
-
-    @Volatile
-    private var lastNotifiedDesc: String? = null
-
     init {
         // Refresh actual state whenever the service (re)connects…
         viewModelScope.launch {
@@ -88,12 +84,23 @@ class GoingDarkViewModel(application: Application) : AndroidViewModel(applicatio
                 if (svc != null) refreshActual() else actual.value = null
             }
         }
-        // Keep the fixed offline notice in step with the persisted intent:
-        // shown after a verified Go Offline, removed after a verified
-        // Go Online (or a manual discard in Diagnostics).
+        // Surface any background tile operation error when opening the app,
+        // and refresh actual state whenever a background transition finishes.
         viewModelScope.launch {
-            app.stateStore.state.collect { state ->
-                syncNotification(state.intendedOffline, state.snapshot?.describe(), force = false)
+            app.backgroundOpResult.collect { bgError ->
+                if (bgError != null) {
+                    lastResult.value = bgError
+                    app.backgroundOpResult.value = null
+                }
+            }
+        }
+        viewModelScope.launch {
+            var wasRunning = false
+            repository.operationRunning.collect { running ->
+                if (wasRunning && !running && !localBusy.value) {
+                    actual.value = repository.readAndEnforceActual()
+                }
+                wasRunning = running
             }
         }
         // Refresh whenever the background offline guard snaps Wi-Fi or data back off.
@@ -132,8 +139,7 @@ class GoingDarkViewModel(application: Application) : AndroidViewModel(applicatio
         // Re-check the notice too: permission may have been granted in
         // system Settings, or the shade notice dismissed (Android 14+).
         viewModelScope.launch {
-            val state = app.stateStore.state.first()
-            syncNotification(state.intendedOffline, state.snapshot?.describe(), force = true)
+            app.refreshNotificationSync(force = true)
         }
     }
 
@@ -145,36 +151,8 @@ class GoingDarkViewModel(application: Application) : AndroidViewModel(applicatio
             app.stateStore.appendLog(
                 if (granted) "Notifications permission granted" else "Notifications permission denied — offline notice cannot be shown",
             )
-            val state = app.stateStore.state.first()
-            syncNotification(state.intendedOffline, state.snapshot?.describe(), force = true)
+            app.refreshNotificationSync(force = true)
         }
-    }
-
-    private fun syncNotification(offline: Boolean, snapshotDescription: String?, force: Boolean) {
-        if (!offline) {
-            if (lastNotifiedOffline != false || force) {
-                notifier.hide()
-                if (lastNotifiedOffline == true) {
-                    viewModelScope.launch { app.stateStore.appendLog("Fixed offline notice removed") }
-                }
-            }
-            lastNotifiedOffline = false
-            lastNotifiedDesc = null
-            notificationBlocked.value = false
-            return
-        }
-        if (!force && lastNotifiedOffline == true && lastNotifiedDesc == snapshotDescription) return
-        if (notifier.canPost()) {
-            notifier.showOffline(snapshotDescription)
-            notificationBlocked.value = false
-            if (lastNotifiedOffline != true) {
-                viewModelScope.launch { app.stateStore.appendLog("Fixed offline notice posted") }
-            }
-        } else {
-            notificationBlocked.value = true
-        }
-        lastNotifiedOffline = true
-        lastNotifiedDesc = snapshotDescription
     }
 
     fun requestPermission() {
@@ -189,9 +167,18 @@ class GoingDarkViewModel(application: Application) : AndroidViewModel(applicatio
         app.shizukuManager.openShizukuDownload(playStore)
     }
 
-    fun goOffline() {
+    fun goOffline(duration: OfflineDuration = OfflineDuration.UNTIL_SWITCHED) {
         if (busy.value) return
-        runOp { onStep -> repository.goOffline(onStep) }
+        runOp { onStep ->
+            app.stateStore.acknowledgeOfflineWarning()
+            repository.goOffline(durationMillis = duration.durationMillis, onStep = onStep)
+        }
+    }
+
+    fun cancelOfflineTimer() {
+        viewModelScope.launch {
+            app.offlineTimer.cancelTimer()
+        }
     }
 
     fun goOnline() {
@@ -389,7 +376,7 @@ class GoingDarkViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun runOp(block: suspend ((String) -> Unit) -> OpResult) {
         refreshJob?.cancel()
-        busy.value = true
+        localBusy.value = true
         busyStep.value = "Working…"
         lastResult.value = null
         viewModelScope.launch {
@@ -404,10 +391,10 @@ class GoingDarkViewModel(application: Application) : AndroidViewModel(applicatio
                 app.stateStore.appendLog("Unhandled error: ${e.javaClass.name}: ${e.message}")
             } finally {
                 try {
-                    actual.value = repository.readActual()
+                    actual.value = repository.readAndEnforceActual()
                 } finally {
                     busyStep.value = null
-                    busy.value = false
+                    localBusy.value = false
                 }
             }
         }

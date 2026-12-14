@@ -48,6 +48,10 @@ data class PersistedState(
     val lastUpdateCheckAt: Long = 0L,
     /** Update key (versionCode or versionName) the user chose to skip. */
     val dismissedUpdateKey: String? = null,
+    /** Epoch millis when Going Dark should automatically restore online, or 0 for manual. */
+    val offlineUntilMillis: Long = 0L,
+    /** True after the user has confirmed the Go Offline warning sheet at least once. */
+    val offlineWarningAcknowledged: Boolean = false,
 ) {
     /** A failed or interrupted transition still has restorable settings. */
     val recoveryPending: Boolean get() = snapshot != null && !intendedOffline
@@ -77,6 +81,8 @@ class StateStore(private val appContext: Context) {
                 lastRadioSignature = prefs[KEY_LAST_RADIO_SIGNATURE],
                 lastUpdateCheckAt = prefs[KEY_LAST_UPDATE_CHECK_AT] ?: 0L,
                 dismissedUpdateKey = prefs[KEY_DISMISSED_UPDATE],
+                offlineUntilMillis = prefs[KEY_OFFLINE_UNTIL] ?: 0L,
+                offlineWarningAcknowledged = prefs[KEY_OFFLINE_WARNING_ACK] ?: false,
             )
         }
 
@@ -102,7 +108,22 @@ class StateStore(private val appContext: Context) {
             prefs.remove(KEY_SAVED_WIFI)
             prefs.remove(KEY_SAVED_DATA)
             prefs.remove(KEY_SAVED_RADIO)
+            prefs.remove(KEY_OFFLINE_UNTIL)
         }
+    }
+
+    suspend fun setOfflineUntil(epochMillis: Long) {
+        store.edit { prefs ->
+            if (epochMillis > 0L) {
+                prefs[KEY_OFFLINE_UNTIL] = epochMillis
+            } else {
+                prefs.remove(KEY_OFFLINE_UNTIL)
+            }
+        }
+    }
+
+    suspend fun acknowledgeOfflineWarning() {
+        store.edit { it[KEY_OFFLINE_WARNING_ACK] = true }
     }
 
     suspend fun appendLog(message: String) {
@@ -167,5 +188,7 @@ class StateStore(private val appContext: Context) {
         val KEY_LAST_RADIO_SIGNATURE = stringPreferencesKey("last_radio_signature")
         val KEY_LAST_UPDATE_CHECK_AT = longPreferencesKey("last_update_check_at")
         val KEY_DISMISSED_UPDATE = stringPreferencesKey("dismissed_update_key")
+        val KEY_OFFLINE_UNTIL = longPreferencesKey("offline_until_millis")
+        val KEY_OFFLINE_WARNING_ACK = booleanPreferencesKey("offline_warning_ack")
     }
 }
